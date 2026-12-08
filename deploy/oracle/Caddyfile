@@ -1,0 +1,12 @@
+# One address for the whole site: /api and /health go to the backend, everything else to the website.
+# Caddy gets and renews the HTTPS certificate by itself.
+{$DOMAIN} {
+	encode gzip
+	@backend path /api/* /health /health/*
+	handle @backend {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

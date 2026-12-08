@@ -1,0 +1,86 @@
+# Mac Fundamental Intelligence on one server (Oracle Cloud Always Free Arm VM, or any Linux box).
+# Start:   cd deploy/oracle && docker compose up -d --build
+# Settings come from deploy/oracle/.env (copy .env.example and fill it in).
+name: mfi
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mfi
+      POSTGRES_USER: mfi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mfi -d mfi"]
+      interval: 10s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]   # only a job queue: nothing to keep
+
+  api:
+    build: ../../backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://mfi:${POSTGRES_PASSWORD}@db:5432/mfi
+      REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: https://${DOMAIN}
+      PUBLIC_URL: https://${DOMAIN}
+      APP_ENV: production
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  worker:
+    build: ../../backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://mfi:${POSTGRES_PASSWORD}@db:5432/mfi
+      REDIS_URL: redis://redis:6379/0
+      PUBLIC_URL: https://${DOMAIN}
+      APP_ENV: production
+    # the scheduled jobs (-B) and the job runner in one process
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "-B", "--loglevel=info",
+              "--concurrency=2", "--schedule=/data/storage/celerybeat-schedule"]
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+      api: { condition: service_started }   # the api creates the tables on start
+
+  web:
+    build:
+      context: ../../frontend
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN}
+        RAILWAY_GIT_COMMIT_SHA: ${GIT_SHA:-}   # shown as "Version" at the bottom of the menu
+    restart: unless-stopped
+    depends_on: [api]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api, web]
+
+volumes:
+  pgdata:
+  storage:
+  caddy_data:
+  caddy_config:
