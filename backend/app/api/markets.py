@@ -318,6 +318,29 @@ def seasonality_asset(key: str, years: int = 10, db: Session = Depends(get_db)):
         raise HTTPException(404, str(exc))
 
 
+@router.get("/overlays/catalog")
+def overlays_catalog(asset: str | None = None, db: Session = Depends(get_db)):
+    """Assets and drivers for the Overlays chart, and ready-made comparisons for one asset."""
+    from app.services import overlays as ov
+
+    out = ov.catalog(db)
+    if asset:
+        out["presets"] = ov.presets(db, asset.upper())
+    return out
+
+
+@router.get("/overlays/chart")
+def overlays_chart(asset: str, overlays: str = "", years: int = 5, db: Session = Depends(get_db)):
+    """An asset's price with up to four drivers (comma-separated series keys), and how they line up."""
+    from app.services import overlays as ov
+
+    keys = [k.strip() for k in overlays.split(",") if k.strip()]
+    try:
+        return ov.chart(db, asset.upper(), keys, max(1, min(years, 20)))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+
+
 @router.get("/macro/surveys")
 def macro_surveys(db: Session = Depends(get_db)):
     """Manufacturing PMI, services PMI and consumer confidence for every currency, with a read on each."""

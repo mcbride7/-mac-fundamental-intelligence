@@ -324,14 +324,19 @@ def _fmp_get(params: dict) -> list:
 def run_fmp(db: Session, src: Source) -> int:
     """Main calendar source: release times, forecasts, previous figures and actuals. Forex Factory and Finnhub
     fill only what FMP doesn't have; a forecast typed in by hand is never overwritten."""
-    from app.ingestion.fred import upsert_official_release
-
     if not settings.fmp_api_key:
         raise SourceUnavailable("FMP_API_KEY not set (free key from financialmodelingprep.com)")
     today = date.today()
-    start = today - timedelta(days=FMP_LOOKBACK_DAYS)
-    rows = _fmp_get({"from": start.isoformat(), "to": (today + timedelta(days=21)).isoformat(),
-                     "apikey": settings.fmp_api_key})
+    return fmp_window(db, src, today - timedelta(days=FMP_LOOKBACK_DAYS), today + timedelta(days=21))
+
+
+def fmp_window(db: Session, src: Source, start: date, end: date, history: bool = False):
+    """Store FMP's calendar between two dates. history=True is the back-fill of past years (Overlays):
+    only actual figures and their release times are written, and the clean-up steps that look at the
+    recent weeks (typed-number repair, removing old mis-matches) are left to the normal run."""
+    from app.ingestion.fred import upsert_official_release
+
+    rows = _fmp_get({"from": start.isoformat(), "to": end.isoformat(), "apikey": settings.fmp_api_key})
     refs = fmp_refs(da.indicator_refs(db))
     freq = dict(db.execute(select(Indicator.code, Indicator.frequency)).all())
     n = 0
@@ -352,6 +357,8 @@ def run_fmp(db: Session, src: Source) -> int:
         try:
             with db.begin_nested():  # one bad release is skipped, never the whole run
                 item = next((g for g in group if g.get("actual") is not None), group[0])
+                if history and item.get("actual") is None:
+                    continue
                 name = item.get("event") or ""
                 ind = da.indicator_by_code(db, code)
                 if ind is None:
@@ -389,6 +396,9 @@ def run_fmp(db: Session, src: Source) -> int:
             skipped.append(f"{code}: {str(exc).splitlines()[0][:120]}")
             logging.getLogger(__name__).warning("FMP calendar: skipped %s: %s", code, exc)
     db.flush()
+    if history:
+        db.commit()
+        return (n, f"{len(skipped)} release(s) skipped: " + "; ".join(skipped[:3])) if skipped else n
     # typed-in numbers filed under the month they were typed in: placed once FMP's events (with their
     # release dates) are on the calendar, so each goes to the period that was really out at the time
     from app.services.macro_edit import fix_too_new_periods

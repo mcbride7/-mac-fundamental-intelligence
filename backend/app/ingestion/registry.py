@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.ingestion import central_banks, fmp_bars, forexfactory, fred, markets, official, yields
 from app.ingestion.base import run_source
-from app.services import cot, equities, intermarket_data, news, pressers, retail, risk_sentiment, seasonality
+from app.services import cot, equities, intermarket_data, overlays, news, pressers, retail, risk_sentiment, seasonality
 
 JOBS = {
     "fred": fred.run_fred,
@@ -31,6 +31,7 @@ JOBS = {
     "myfxbook": retail.run_myfxbook,
     "news": news.run_news,
     "intermarket": intermarket_data.run_intermarket,
+    "overlays": overlays.run_overlays,
     "pressers": pressers.run_pressers,
     "equities": equities.run_equities,
     "yields": yields.run_yields,
