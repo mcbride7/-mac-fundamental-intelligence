@@ -97,6 +97,14 @@ def test_presets_catalog_ratio_and_errors(client, db):
     # gold: real yield preset, metals use the US
     gold = {p["label"] for p in client.get("/api/overlays/catalog", params={"asset": "XAUUSD"}).json()["presets"]}
     assert "US 10-year real yield" in gold and "USD policy rate" in gold
+    # long-history OECD surveys are offered next to the PMIs and sentiment
+    aud = {p["label"]: p["overlays"] for p in client.get("/api/overlays/catalog", params={"asset": "AUDUSD"}).json()["presets"]}
+    assert aud["Manufacturing confidence, long history (AUD vs USD)"] == ["OV:BIZ_AUD", "OV:BIZ_USD"]
+    assert aud["Consumer confidence, long history (AUD vs USD)"] == ["OV:CONS_AUD", "OV:CONS_USD"]
+    assert ov.EXTRA["CONS_USD"][3] == "USACSCICP02STSAM" and ov.EXTRA["BIZ_EUR"][3] == "BSCICP02EZM460S"
+    # too little overlap: the note says why
+    st = ov.stats({date(2026, m, 1): 1.0 + m for m in range(1, 13)}, {date(2026, m, 5): 50.0 for m in range(9, 13)}, 60)
+    assert "Only 4 month(s)" in st["note"] and "12 months" in st["note"]
 
 
 def test_calendar_backfill_runs_once_then_tops_up(db, monkeypatch):
@@ -110,10 +118,10 @@ def test_calendar_backfill_runs_once_then_tops_up(db, monkeypatch):
     calls = []
     monkeypatch.setattr(markets, "fmp_window", lambda db, src, a, b, history=False: calls.append((a, b, history)) or 2)
     src = db.scalar(select(Source).where(Source.key == "overlays"))
-    n, failed = ov.backfill_calendar(db, src, years=1)
+    n, failed = ov.backfill_calendar(db, src, years=5)  # the plan allows ~1 year: no 5-year requests
     assert not failed and n == 2 * len(calls) and all(h for *_, h in calls)
-    assert calls[0][0] == date.today() - timedelta(days=365) and len(calls) >= 5
+    assert calls[0][0] == date.today() - timedelta(days=ov.CALENDAR_HISTORY_DAYS) and len(calls) == 6
     assert src.config["calendar_to"] == (date.today() - timedelta(days=markets.FMP_LOOKBACK_DAYS)).isoformat()
     calls.clear()
-    ov.backfill_calendar(db, src, years=1)
+    ov.backfill_calendar(db, src, years=5)
     assert calls == []  # nothing new to fetch

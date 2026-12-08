@@ -59,6 +59,17 @@ EXTRA: dict[str, tuple[str, str, str, str]] = {
                      f"IR3TIB01{c}M156N")
        for c in ("US", "EZ", "GB", "JP", "CH", "CA", "AU", "NZ", "ZA", "MX")},
 }
+# OECD surveys with decades of history (they come out a few weeks after the PMIs): manufacturing business
+# confidence and consumer confidence, % balance. The PMIs themselves only go back as far as FMP's calendar
+# allows on the Starter plan (about 12 months).
+OECD_CC = {"USD": "US", "EUR": "EZ", "GBP": "GB", "JPY": "JP", "CHF": "CH", "CAD": "CA", "AUD": "AU",
+           "NZD": "NZ", "ZAR": "ZA", "MXN": "MX", "CNY": "CN"}
+for _ccy, _cc in OECD_CC.items():
+    _n = COUNTRY_NAME["EA" if _cc == "EZ" else _cc]
+    EXTRA[f"BIZ_{_ccy}"] = (f"{_n} manufacturing confidence (OECD survey, long history)", "% balance", "fred",
+                            f"BSCICP02{_cc}M460S")
+    EXTRA[f"CONS_{_ccy}"] = (f"{_n} consumer confidence (OECD survey, long history)", "% balance", "fred",
+                             "USACSCICP02STSAM" if _cc == "US" else f"CSCICP02{_cc}M460S")
 IR3M_CC = {"USD": "US", "EUR": "EZ", "GBP": "GB", "JPY": "JP", "CHF": "CH", "CAD": "CA", "AUD": "AU",
            "NZD": "NZ", "ZAR": "ZA", "MXN": "MX"}
 
@@ -118,6 +129,8 @@ def _fmp_daily(symbol: str, start: date) -> list[tuple[date, float]]:
 
 
 BACKFILL_YEARS = 5
+# FMP's Starter plan refuses calendar dates more than about a year back ("requires a higher plan")
+CALENDAR_HISTORY_DAYS = 360
 
 
 def backfill_calendar(db: Session, src: Source, years: int = BACKFILL_YEARS) -> tuple[int, list[str]]:
@@ -130,7 +143,7 @@ def backfill_calendar(db: Session, src: Source, years: int = BACKFILL_YEARS) -> 
         return 0, ["calendar history: no FMP_API_KEY"]
     cfg = dict(src.config or {})
     stop = date.today() - timedelta(days=FMP_LOOKBACK_DAYS)
-    first = date.today() - timedelta(days=365 * years)
+    first = date.today() - timedelta(days=min(365 * years, CALENDAR_HISTORY_DAYS))
     done_from, done_to = cfg.get("calendar_from"), cfg.get("calendar_to")
     windows: list[tuple[date, date]] = []
     if not done_from or date.fromisoformat(done_from) > first + timedelta(days=5):
@@ -349,7 +362,9 @@ def stats(price: dict[date, float], drv: dict[date, float], months: int, price_l
     keys = sorted(pm.keys() & dm.keys())[-months:]
     out: dict = {"months": len(keys)}
     if len(keys) < 8:
-        return out | {"note": "Not enough overlapping months for statistics yet."}
+        return out | {"note": f"Only {len(keys)} month(s) where both lines have figures; statistics need 8. "
+                              "FMP's plan gives about the last 12 months of past releases, so PMIs and sentiment "
+                              "start there. For years of history use the OECD 'long history' surveys."}
     px, dv = [pm[k] for k in keys], [dm[k] for k in keys]
     out["corr_level"] = _corr(px, dv)
     out["corr_level_12m"] = _corr(px[-12:], dv[-12:]) if len(keys) >= 12 else None
@@ -441,13 +456,15 @@ def catalog(db: Session) -> dict:
     infl = [i for i in inds if i.code.endswith("CPI_YOY")]
     opt = lambda key, name, country=None: {"key": key, "name": name, "country": country}  # noqa: E731
     groups = {
-        "PMI": [opt(f"IND:{i.code}", i.name, i.country) for i in sorted(pmi, key=lambda i: (i.country, i.code))],
+        "PMI": [opt(f"IND:{i.code}", i.name, i.country) for i in sorted(pmi, key=lambda i: (i.country, i.code))]
+               + [opt(f"OV:BIZ_{c}", EXTRA[f"BIZ_{c}"][0], CCY_COUNTRY[c]) for c in OECD_CC],
         "Interest rates": (
             [opt(f"RATE:{c}", f"{c} policy rate", CCY_COUNTRY[c]) for c in POLICY]
             + [opt(f"OV:IR3M_{cc}", EXTRA[f'IR3M_{cc}'][0], c) for c, cc in IR3M_CC.items()]
             + [opt(f"PX:SPR:{YIELD_CC[c]}-US:2Y", f"2-year yield gap {YIELD_CC[c]}–US", c) for c in YIELD_CC if c != "USD"]),
         "Commodities": [opt(k, n) for k, n in COMMODITIES],
-        "Consumer sentiment": [opt(f"IND:{i.code}", i.name, i.country) for i in sorted(sent, key=lambda i: i.country)],
+        "Consumer sentiment": [opt(f"IND:{i.code}", i.name, i.country) for i in sorted(sent, key=lambda i: i.country)]
+                              + [opt(f"OV:CONS_{c}", EXTRA[f"CONS_{c}"][0], CCY_COUNTRY[c]) for c in OECD_CC],
         "Inflation": [opt(f"IND:{i.code}", i.name, i.country) for i in sorted(infl, key=lambda i: i.country)],
         "Positioning (COT)": [opt(f"COT:{c}", f"Speculators' net position: {n}") for c, (n, *_r) in __import__(
             "app.services.cot", fromlist=["MARKETS"]).MARKETS.items()],
@@ -499,6 +516,9 @@ def presets(db: Session, asset: str) -> list[dict]:
             a, b = fn(base), fn(quote)
             if a and b:
                 add("PMI", f"{title} {base}–{quote}", [f"SUB:{a}|{b}"], "Positive = the base economy is growing faster")
+    long = [c for c in legs if c in OECD_CC]
+    add("PMI", "Manufacturing confidence, long history (" + " vs ".join(long) + ")", [f"OV:BIZ_{c}" for c in long],
+        "OECD business surveys going back decades: use these for 5-10 year charts")
     if asset in ("COPPER", "WTI", "BRENT", "XAUUSD", "XAGUSD", "IRONORE", "AUDUSD", "NZDUSD") or base == "AUD":
         add("PMI", "China manufacturing PMI", [man("CNY")], "China is the biggest buyer of metals and energy")
     # rates
@@ -529,6 +549,8 @@ def presets(db: Session, asset: str) -> list[dict]:
                 "Relative terms of trade: what each country sells, against each other")
     # sentiment, inflation
     add("Consumer sentiment", "Consumer sentiment (" + " vs ".join(legs) + ")", [conf(c) for c in legs])
+    add("Consumer sentiment", "Consumer confidence, long history (" + " vs ".join(long) + ")",
+        [f"OV:CONS_{c}" for c in long], "OECD consumer surveys going back decades")
     if base and quote and conf(base) and conf(quote):
         add("Consumer sentiment", f"Sentiment gap {base}–{quote}", [f"SUB:{conf(base)}|{conf(quote)}"],
             "Different survey scales: read the direction, not the level")
