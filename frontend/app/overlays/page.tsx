@@ -30,7 +30,7 @@ function readUrl() {
   return { asset: q.get("asset") || "AUDUSD", o: (q.get("o") || "").split(",").filter(Boolean), y: Number(q.get("y")) || 5, tab: q.get("tab") || "pmi" };
 }
 
-/** Price on the left axis, up to four drivers on the right; hover for values. */
+/** Price on the left axis, up to four drivers on the right; hover or tap for the values at that date. */
 function OverlayChart({ data, mode, lead }: { data: Chart; mode: "actual" | "std"; lead: number }) {
   const W = 920, H = 380, L = 62, R = 62, T = 16, B = 34;
   const [hover, setHover] = useState<number | null>(null);
@@ -71,17 +71,41 @@ function OverlayChart({ data, mode, lead }: { data: Chart; mode: "actual" | "std
     for (const p of xy) { if (p[0] <= x) best = p; else break; }
     return best;
   };
-  const onMove = (e: React.MouseEvent) => {
-    const r = ref.current?.getBoundingClientRect(); if (!r) return;
-    const px = ((e.clientX - r.left) / r.width) * W;
-    if (px < L || px > W - R) { setHover(null); return; }
-    setHover(x0 + ((px - L) / (W - L - R)) * (x1 - x0));
+  const [pinned, setPinned] = useState(false);
+  const toX = (clientX: number) => {
+    const r = ref.current?.getBoundingClientRect(); if (!r) return null;
+    const px = ((clientX - r.left) / r.width) * W;
+    if (px < L || px > W - R) return null;
+    return x0 + ((px - L) / (W - L - R)) * (x1 - x0);
+  };
+  // mouse: follow the pointer; finger or pen: a tap shows that point and keeps it until the next tap
+  const onMove = (e: React.PointerEvent) => { if (e.pointerType === "mouse" && !pinned) setHover(toX(e.clientX)); };
+  const onDown = (e: React.PointerEvent) => {
+    const x = toX(e.clientX);
+    if (x == null) { setHover(null); setPinned(false); return; }
+    setHover(x); setPinned(e.pointerType !== "mouse" || !pinned);
   };
   const hp = hover != null ? near(priceXY, hover) : null;
   const rawPrice = hover != null ? near(price, hover) : null;
+  const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  // the tooltip: date, price, and each driver's latest figure at that date (with when it came out)
+  const tip = hover != null && rawPrice ? [
+    { color: "var(--color-text)", label: data.asset.name, value: fmt(rawPrice[1], rawPrice[1] < 10 ? 4 : 2), when: "" },
+    ...ovs.map((o) => {
+      const raw = near(o.points.map(([d, v]) => [shift(d), v] as [number, number]), hover);
+      const sparse = o.points.length > 1 && (t(o.points[o.points.length - 1][0]) - t(o.points[0][0])) / o.points.length > 8 * 864e5;
+      const orig = raw ? o.points.find(([d]) => shift(d) === raw[0]) : null;
+      return { color: o.color, label: o.name, value: raw ? fmt(raw[1]) + (o.unit && o.unit !== "index" && o.unit !== "ratio" ? ` ${o.unit}` : "") : "—",
+               when: raw && sparse && orig ? `released ${orig[0]}` : "" };
+    }),
+  ] : [];
+  const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  const TW = 400, TH = 26 + tip.length * 19;
+  const tx = hover != null ? (X(hover) + 14 + TW > W - R ? X(hover) - 14 - TW : X(hover) + 14) : 0;
   return (
     <div>
-      <svg ref={ref} viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[40rem]" role="img" onMouseMove={onMove} onMouseLeave={() => setHover(null)}
+      <svg ref={ref} viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[40rem] cursor-crosshair select-none" role="img"
+        onPointerMove={onMove} onPointerDown={onDown} onPointerLeave={(e) => { if (e.pointerType === "mouse" && !pinned) setHover(null); }}
         aria-label={`${data.asset.name} price against ${data.overlays.map((o) => o.name).join(", ")}`}>
         {ticks(yl, yh).map((v, i) => (
           <g key={i}>
@@ -101,7 +125,24 @@ function OverlayChart({ data, mode, lead }: { data: Chart; mode: "actual" | "std
         {ovs.map((o) => <path key={o.key} d={path(o.xy, mode === "std" ? Yl : Yr)} fill="none" stroke={o.color} strokeWidth="2" strokeLinejoin="round" />)}
         <path d={path(priceXY, Yl)} fill="none" stroke="var(--color-text)" strokeWidth="2.2" strokeLinejoin="round" />
         {hover != null && <line x1={X(hover)} x2={X(hover)} y1={T} y2={H - B} stroke="var(--color-muted)" />}
-        {hp && <circle cx={X(hp[0])} cy={Yl(hp[1])} r="3.5" fill="var(--color-text)" />}
+        {hp && <circle cx={X(hp[0])} cy={Yl(hp[1])} r="4" fill="var(--color-text)" />}
+        {hover != null && ovs.map((o) => {
+          const p = near(o.xy, hover);
+          return p ? <circle key={o.key} cx={X(p[0])} cy={(mode === "std" ? Yl : Yr)(p[1])} r="4" fill={o.color} stroke="var(--color-panel)" strokeWidth="1.5" /> : null;
+        })}
+        {tip.length > 0 && (
+          <g pointerEvents="none">
+            <rect x={tx} y={T + 4} width={TW} height={TH} rx="6" fill="var(--color-panel-2)" stroke="var(--color-line)" opacity="0.96" />
+            <text x={tx + 10} y={T + 21} fontSize="12" fontWeight="600" fill="var(--color-text)">{dateOf(hover!)}{pinned ? "  · tap elsewhere to move" : ""}</text>
+            {tip.map((r, i) => (
+              <g key={i} transform={`translate(${tx + 10},${T + 40 + i * 19})`}>
+                <rect x="0" y="-8" width="10" height="3" fill={r.color} />
+                <text x="16" y="-3" fontSize="12" fill="var(--color-muted)">{cut(r.label, 28)}</text>
+                <text x={TW - 20} y="-3" fontSize="12" textAnchor="end" fontWeight="600" fill="var(--color-text)">{r.value}{r.when ? <tspan fontWeight="400" fill="var(--color-muted)">{`  ${r.when}`}</tspan> : null}</text>
+              </g>
+            ))}
+          </g>
+        )}
       </svg>
       <div className="mt-1 flex min-h-[2.5rem] flex-wrap items-center gap-x-5 gap-y-1 text-xs">
         <span className="flex items-center gap-1.5"><span className="inline-block w-4 border-t-2" style={{ borderColor: "var(--color-text)" }} />
@@ -113,7 +154,7 @@ function OverlayChart({ data, mode, lead }: { data: Chart; mode: "actual" | "std
               {o.name}{o.unit && o.unit !== "index" ? ` (${o.unit})` : ""}{lead ? ` · moved ${lead} mo later` : ""}{raw && <b className="tabular-nums">{fmt(raw[1])}</b>}</span>
           );
         })}
-        {hover != null && <span className="text-muted">{new Date(hover).toISOString().slice(0, 10)}</span>}
+        {hover == null && <span className="text-muted">Tap or hover on the chart to read the values at any date.</span>}
       </div>
     </div>
   );
