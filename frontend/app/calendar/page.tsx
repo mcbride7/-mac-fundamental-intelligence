@@ -118,24 +118,29 @@ export default function Calendar() {
   useEffect(() => { setTz(tzLabel()); }, []);
   const [f, setF] = useState({ currency: "", importance: "", category: "", status: "", days: "14" });
   const today = new Date();
-  const end = new Date(today.getTime() + +f.days * 86400000).toISOString().slice(0, 10);
-  const start = new Date(today.getTime() - 7 * 86400000).toISOString().slice(0, 10);
+  const onlyToday = f.days === "0";
+  // "Today" = your own calendar day: fetch a day either side (the server works in UTC), then keep only today
+  const end = new Date(today.getTime() + (onlyToday ? 1 : +f.days) * 86400000).toISOString().slice(0, 10);
+  const start = new Date(today.getTime() - (onlyToday ? 1 : 7) * 86400000).toISOString().slice(0, 10);
+  const todayKey = dayKey(today.toISOString());
   const qs = new URLSearchParams({ start, end, ...Object.fromEntries(Object.entries(f).filter(([k, v]) => v && k !== "days")) });
   const { data, error, loading, reload } = useApi<any[]>(`/api/economic-calendar?${qs}`);
   const feed = useApi<any>(`/api/economic-calendar/feed?start=${start}&end=${end}`);
   const [scope, setScope] = useState<"all" | "tracked">("all");
   // tracked events (editable) plus every other FMP event for these currencies (read-only)
   const rows = useMemo(() => {
-    const tracked = (data || []).map((e: any) => ({ kind: "tracked", at: e.scheduled_at, e }));
+    const isToday = (r: { at: string }) => !onlyToday || (r.at && dayKey(r.at) === todayKey);
+    const tracked = (data || []).map((e: any) => ({ kind: "tracked", at: e.scheduled_at, e })).filter(isToday);
     if (scope === "tracked" || f.category || f.status) return tracked;
     const have = new Set((data || []).map((e: any) => `${e.indicator}|${dayKey(e.scheduled_at)}`));
     const extra = ((feed.data?.items) || [])
       .filter((x: any) => !(x.indicator && have.has(`${x.indicator}|${dayKey(x.scheduled_at)}`)))
       .filter((x: any) => !f.currency || x.currency === f.currency)
       .filter((x: any) => !f.importance || x.impact === f.importance)
-      .map((x: any) => ({ kind: "feed", at: x.scheduled_at, e: x }));
+      .map((x: any) => ({ kind: "feed", at: x.scheduled_at, e: x }))
+      .filter(isToday);
     return [...tracked, ...extra].sort((a, b) => +new Date(a.at) - +new Date(b.at));
-  }, [data, feed.data, scope, f]);
+  }, [data, feed.data, scope, f, onlyToday, todayKey]);
   const sel = (k: keyof typeof f, opts: [string, string][]) => (
     <label className="text-sm text-muted">{k === "days" ? "Range" : k.replace(/^\w/, (c) => c.toUpperCase())}
       <select value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })}
@@ -152,7 +157,7 @@ export default function Calendar() {
         {sel("importance", [["", "All"], ["high", "High"], ["medium", "Medium"], ["low", "Low"]])}
         {sel("category", [["", "All"], ["inflation", "Inflation"], ["employment", "Employment"], ["growth", "Growth"], ["business", "Business"], ["consumers", "Consumers"], ["monetary_policy", "Monetary policy"]])}
         {sel("status", [["", "All"], ["missing", "Missing"], ["unverified", "Unverified"], ["user_confirmed", "User-confirmed"], ["verified", "Verified"], ["scheduled", "Scheduled"]])}
-        {sel("days", [["7", "Next 7 days"], ["14", "Next 14 days"], ["30", "Next 30 days"]])}
+        {sel("days", [["0", "Today"], ["7", "Next 7 days"], ["14", "Next 14 days"], ["30", "Next 30 days"]])}
         <div className="flex items-center gap-1 text-sm" role="group" aria-label="Which events">
           {([["all", "All events"], ["tracked", "Tracked only"]] as const).map(([v, l]) => (
             <button key={v} onClick={() => setScope(v)} aria-pressed={scope === v}
@@ -163,7 +168,8 @@ export default function Calendar() {
       {feed.data?.error && scope === "all" && <p className="mb-3 text-xs text-muted">Untracked events from FMP aren&rsquo;t available right now ({feed.data.error}); showing tracked events.</p>}
       <ErrorBox error={error} />
       {loading && !data ? <Loading /> : !rows.length ? (
-        <Empty href="/data-input" cta="Import a calendar">No events in this range. Import a calendar via Finnhub, a CSV, or a screenshot of any calendar.</Empty>
+        onlyToday ? <Empty>No releases today for these filters.</Empty>
+        : <Empty href="/data-input" cta="Import a calendar">No events in this range. Import a calendar via Finnhub, a CSV, or a screenshot of any calendar.</Empty>
       ) : (
         <div className="overflow-x-auto rounded-md border border-line bg-panel">
           <table className="w-full min-w-[60rem] border-collapse text-sm tabular-nums">
