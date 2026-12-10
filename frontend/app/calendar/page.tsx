@@ -116,13 +116,16 @@ function beatClass(actual: number | null | undefined, forecast: number | null | 
 export default function Calendar() {
   const [tz, setTz] = useState("your time");
   useEffect(() => { setTz(tzLabel()); }, []);
-  const [f, setF] = useState({ currency: "", importance: "", category: "", status: "", days: "14" });
+  const [f, setF] = useState({ currency: "", importance: "", category: "", status: "", days: "0" });
   const today = new Date();
-  const onlyToday = f.days === "0";
-  // "Today" = your own calendar day: fetch a day either side (the server works in UTC), then keep only today
-  const end = new Date(today.getTime() + (onlyToday ? 1 : +f.days) * 86400000).toISOString().slice(0, 10);
-  const start = new Date(today.getTime() - (onlyToday ? 1 : 7) * 86400000).toISOString().slice(0, 10);
-  const todayKey = dayKey(today.toISOString());
+  // "Today" / "Yesterday" = your own calendar day: fetch a day either side (the server works in UTC),
+  // then keep only that day
+  const oneDay = f.days === "0" || f.days === "-1";
+  const onlyToday = oneDay;
+  const pick = new Date(today.getTime() + (f.days === "-1" ? -86400000 : 0));
+  const end = new Date((oneDay ? pick : today).getTime() + (oneDay ? 1 : +f.days) * 86400000).toISOString().slice(0, 10);
+  const start = new Date((oneDay ? pick : today).getTime() - (oneDay ? 1 : 7) * 86400000).toISOString().slice(0, 10);
+  const todayKey = dayKey(pick.toISOString());
   const qs = new URLSearchParams({ start, end, ...Object.fromEntries(Object.entries(f).filter(([k, v]) => v && k !== "days")) });
   const { data, error, loading, reload } = useApi<any[]>(`/api/economic-calendar?${qs}`);
   const feed = useApi<any>(`/api/economic-calendar/feed?start=${start}&end=${end}`);
@@ -157,7 +160,7 @@ export default function Calendar() {
         {sel("importance", [["", "All"], ["high", "High"], ["medium", "Medium"], ["low", "Low"]])}
         {sel("category", [["", "All"], ["inflation", "Inflation"], ["employment", "Employment"], ["growth", "Growth"], ["business", "Business"], ["consumers", "Consumers"], ["monetary_policy", "Monetary policy"]])}
         {sel("status", [["", "All"], ["missing", "Missing"], ["unverified", "Unverified"], ["user_confirmed", "User-confirmed"], ["verified", "Verified"], ["scheduled", "Scheduled"]])}
-        {sel("days", [["0", "Today"], ["7", "Next 7 days"], ["14", "Next 14 days"], ["30", "Next 30 days"]])}
+        {sel("days", [["-1", "Yesterday"], ["0", "Today"], ["7", "Next 7 days"], ["14", "Next 14 days"], ["30", "Next 30 days"]])}
         <div className="flex items-center gap-1 text-sm" role="group" aria-label="Which events">
           {([["all", "All events"], ["tracked", "Tracked only"]] as const).map(([v, l]) => (
             <button key={v} onClick={() => setScope(v)} aria-pressed={scope === v}
@@ -168,7 +171,7 @@ export default function Calendar() {
       {feed.data?.error && scope === "all" && <p className="mb-3 text-xs text-muted">Untracked events from FMP aren&rsquo;t available right now ({feed.data.error}); showing tracked events.</p>}
       <ErrorBox error={error} />
       {loading && !data ? <Loading /> : !rows.length ? (
-        onlyToday ? <Empty>No releases today for these filters.</Empty>
+        onlyToday ? <Empty>No releases {f.days === "-1" ? "yesterday" : "today"} for these filters.</Empty>
         : <Empty href="/data-input" cta="Import a calendar">No events in this range. Import a calendar via Finnhub, a CSV, or a screenshot of any calendar.</Empty>
       ) : (
         <div className="overflow-x-auto rounded-md border border-line bg-panel">
